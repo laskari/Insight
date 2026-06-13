@@ -1,0 +1,11 @@
+{
+  "time_sec": 0.0,
+  "locate_anything_raw": {
+    "error": "Upload failed",
+    "raw": ""
+  },
+  "query_server_raw": {
+    "error": "Upload failed",
+    "raw": ""
+  }
+}

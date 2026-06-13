@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SurveillanceIQ · Dashboard</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body data-page="dashboard">
+
+<nav class="sidenav">
+  <div class="sidenav__logo">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+      <circle cx="14" cy="14" r="13" stroke="#00E5FF" stroke-width="1.5"/>
+      <circle cx="14" cy="14" r="5" fill="#00E5FF" opacity="0.3"/>
+      <circle cx="14" cy="14" r="2" fill="#00E5FF"/>
+      <line x1="14" y1="1" x2="14" y2="6" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="27" y1="14" x2="22" y2="14" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="14" y1="27" x2="14" y2="22" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="1" y1="14" x2="6" y2="14" stroke="#00E5FF" stroke-width="1.5"/>
+    </svg>
+    <span>SurveillanceIQ</span>
+  </div>
+  <ul class="sidenav__links">
+    <li><a href="index.html">
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M2 2h6v6H2zm8 0h6v6h-6zM2 10h6v6H2zm8 0h6v6h-6z" fill="currentColor" opacity=".7"/></svg>
+      Upload
+    </a></li>
+    <li><a href="dashboard.html" class="active">
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M1 9L9 1l8 8" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="5" y="9" width="3" height="6" fill="currentColor" opacity=".7"/><rect x="10" y="6" width="3" height="9" fill="currentColor" opacity=".7"/></svg>
+      Dashboard
+    </a></li>
+    <li><a href="analytics.html">
+      <svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M9 4v5l3 3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>
+      Analytics
+    </a></li>
+  </ul>
+  <div class="sidenav__status">
+    <span class="status-dot" id="api-status-dot"></span>
+    <span id="api-status-label">Connecting…</span>
+  </div>
+</nav>
+
+<main class="page-main">
+  <section class="page dashboard-page">
+    <header class="page-header">
+      <div>
+        <p class="page-eyebrow">Live Overview</p>
+        <h1 class="page-title">Dashboard</h1>
+      </div>
+      <div class="page-header__actions">
+        <button class="btn-ghost btn-sm" id="refresh-btn">↺ Refresh</button>
+        <span class="live-badge" id="live-badge">● LIVE</span>
+      </div>
+    </header>
+
+    <!-- KPI Strip -->
+    <div class="kpi-strip">
+      <div class="kpi-card">
+        <p class="kpi-label">Frames Processed</p>
+        <p class="kpi-value" id="kpi-frames">—</p>
+      </div>
+      <div class="kpi-card kpi-card--alert">
+        <p class="kpi-label">Total Incidents</p>
+        <p class="kpi-value" id="kpi-incidents">—</p>
+      </div>
+      <div class="kpi-card">
+        <p class="kpi-label">Active Sessions</p>
+        <p class="kpi-value" id="kpi-sessions">—</p>
+      </div>
+      <div class="kpi-card">
+        <p class="kpi-label">Top Object</p>
+        <p class="kpi-value" id="kpi-top-object">—</p>
+      </div>
+    </div>
+
+    <!-- Charts row -->
+    <div class="charts-row">
+      <div class="chart-card chart-card--wide">
+        <p class="chart-title">Detection Activity Over Time</p>
+        <canvas id="timeline-chart" height="180"></canvas>
+      </div>
+      <div class="chart-card">
+        <p class="chart-title">Object Frequency</p>
+        <canvas id="frequency-chart" height="220"></canvas>
+      </div>
+    </div>
+
+    <!-- Recent alerts feed -->
+    <div class="feed-section">
+      <h2 class="section-title">Recent Alerts</h2>
+      <div class="alert-feed" id="alert-feed">
+        <p class="empty-msg">No alerts yet.</p>
+      </div>
+    </div>
+
+    <!-- Live window preview -->
+    <div class="live-preview-section">
+      <h2 class="section-title">Last Analysis Window</h2>
+      <div class="live-preview" id="live-preview">
+        <div class="live-preview__empty">Waiting for analysis window…</div>
+      </div>
+    </div>
+
+  </section>
+</main>
+
+<div class="toast-container" id="toast-container"></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="api.js"></script>
+<script src="dashboard.js"></script>
+</body>
+</html>

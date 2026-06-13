@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SurveillanceIQ · Analytics</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body data-page="analytics">
+
+<nav class="sidenav">
+  <div class="sidenav__logo">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+      <circle cx="14" cy="14" r="13" stroke="#00E5FF" stroke-width="1.5"/>
+      <circle cx="14" cy="14" r="5" fill="#00E5FF" opacity="0.3"/>
+      <circle cx="14" cy="14" r="2" fill="#00E5FF"/>
+      <line x1="14" y1="1" x2="14" y2="6" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="27" y1="14" x2="22" y2="14" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="14" y1="27" x2="14" y2="22" stroke="#00E5FF" stroke-width="1.5"/>
+      <line x1="1" y1="14" x2="6" y2="14" stroke="#00E5FF" stroke-width="1.5"/>
+    </svg>
+    <span>SurveillanceIQ</span>
+  </div>
+  <ul class="sidenav__links">
+    <li><a href="index.html">
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M2 2h6v6H2zm8 0h6v6h-6zM2 10h6v6H2zm8 0h6v6h-6z" fill="currentColor" opacity=".7"/></svg>
+      Upload
+    </a></li>
+    <li><a href="dashboard.html">
+      <svg width="18" height="18" viewBox="0 0 18 18"><path d="M1 9L9 1l8 8" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="5" y="9" width="3" height="6" fill="currentColor" opacity=".7"/><rect x="10" y="6" width="3" height="9" fill="currentColor" opacity=".7"/></svg>
+      Dashboard
+    </a></li>
+    <li><a href="analytics.html" class="active">
+      <svg width="18" height="18" viewBox="0 0 18 18"><circle cx="9" cy="9" r="7" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M9 4v5l3 3" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/></svg>
+      Analytics
+    </a></li>
+  </ul>
+  <div class="sidenav__status">
+    <span class="status-dot" id="api-status-dot"></span>
+    <span id="api-status-label">Connecting…</span>
+  </div>
+</nav>
+
+<main class="page-main">
+  <section class="page analytics-page">
+    <header class="page-header">
+      <div>
+        <p class="page-eyebrow">Deep Dive</p>
+        <h1 class="page-title">Analytics</h1>
+      </div>
+      <div class="page-header__actions">
+        <select id="session-filter" class="field-select" style="width: 200px;">
+          <option value="">All Sessions</option>
+        </select>
+        <select id="severity-filter" class="field-select" style="width: 160px;">
+          <option value="">All Severities</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+      </div>
+    </header>
+
+    <div class="charts-row charts-row--three">
+      <div class="chart-card">
+        <p class="chart-title">Processing Timeline</p>
+        <canvas id="window-chart" height="180"></canvas>
+      </div>
+      <div class="chart-card">
+        <p class="chart-title">Alert Types</p>
+        <canvas id="alert-chart" height="180"></canvas>
+      </div>
+      <div class="chart-card">
+        <p class="chart-title">Severity Breakdown</p>
+        <canvas id="severity-chart" height="180"></canvas>
+      </div>
+    </div>
+
+    <div class="incident-section">
+      <div class="incident-section__header">
+        <h2 class="section-title" style="margin: 0;">Incident Explorer</h2>
+        <span id="incident-count-badge" class="incident-count">0 incidents</span>
+        <div style="flex: 1;"></div>
+        <div class="incident-filters">
+          <div class="filter-tabs">
+            <button class="filter-tab active" data-sev="">All</button>
+            <button class="filter-tab filter-tab--high" data-sev="high">High</button>
+            <button class="filter-tab filter-tab--medium" data-sev="medium">Medium</button>
+            <button class="filter-tab filter-tab--low" data-sev="low">Low</button>
+          </div>
+        </div>
+      </div>
+      <div class="incident-grid" id="incident-grid"></div>
+    </div>
+
+    <div class="log-section" style="margin-top: 32px;">
+      <h2 class="section-title">Processing Log</h2>
+      <div class="log-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Count</th>
+              <th>Summary</th>
+            </tr>
+          </thead>
+          <tbody id="log-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+  </section>
+</main>
+
+<div class="modal-backdrop" id="modal-backdrop" hidden>
+  <div class="modal">
+    <div class="modal__header">
+      <div>
+        <span class="modal__eyebrow">Incident Details</span>
+        <h2 class="modal__title" id="modal-title">Detection</h2>
+        <p class="detail-val--text" style="font-size: .75rem; margin-top: 6px;">Time: <span id="modal-ts"></span> | Session: <span id="modal-session"></span></p>
+      </div>
+      <button class="modal__close" id="modal-close">✕</button>
+    </div>
+    <div class="modal__body">
+      <div class="modal-cols">
+        <div class="modal-video-wrap">
+          <video id="modal-video" controls autoplay muted></video>
+          <div class="modal-video-label">10s Context Clip</div>
+        </div>
+        <div class="modal-details">
+          <div class="detail-row">
+            <span class="detail-key">Type</span>
+            <span class="detail-val" id="modal-type"></span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-key">Severity</span>
+            <span class="detail-val" id="modal-sev"></span>
+          </div>
+          <div class="detail-row detail-row--block">
+            <span class="detail-key">Summary</span>
+            <p class="detail-val--text" id="modal-summary"></p>
+          </div>
+          <div class="detail-row detail-row--block">
+            <span class="detail-key">Raw Analytics JSON</span>
+            <pre class="detail-raw" id="modal-raw"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-container" id="toast-container"></div>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="api.js"></script>
+<script src="analytics.js"></script>
+</body>
+</html>
