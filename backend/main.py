@@ -7,6 +7,8 @@ import asyncio
 import base64
 import tempfile
 import threading
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -16,9 +18,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import httpx
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
@@ -44,11 +46,16 @@ analytics_store: Dict[str, Any] = {
     "processing_log": [],
 }
 
-GRADIO_BASE = "https://e0258fd4c53a1ab148.gradio.live"
+GRADIO_BASE = "https://c3a523fa0cd869757f.gradio.live/"
 UPLOAD_DIR = Path("/tmp/surveillance_uploads")
 CLIPS_DIR = Path("/tmp/surveillance_clips")
 UPLOAD_DIR.mkdir(exist_ok=True)
 CLIPS_DIR.mkdir(exist_ok=True)
+
+FFMPEG_AVAILABLE = shutil.which("ffmpeg") is not None
+if not FFMPEG_AVAILABLE:
+    print("[startup] WARNING: ffmpeg not found on PATH — incident clips will fall back to "
+          "OpenCV encoding, which may not play in browsers.")
 
 # ─── POST-PROCESSING (from provided code) ─────────────────────────────────────
 
@@ -198,8 +205,35 @@ def draw_on_frame(frame_bgr, results, draw_label=True):
 
 # ─── ANALYTICS EXTRACTION ─────────────────────────────────────────────────────
 
+# Severity ranking for the alert vocabulary used in the query_server prompt.
+ALERT_SEVERITY = {
+    "fire": "high",
+    "weapon": "high",
+    "fight": "high",
+    "intrusion": "high",
+    "danger": "high",
+    "incident": "medium",
+    "warning": "medium",
+    "alert": "medium",
+    "fall": "medium",
+}
+
+ALL_ALERT_KEYWORDS = list(ALERT_SEVERITY.keys()) + ["unauthorized", "emergency"]
+
+
+def _strip_code_fences(text: str) -> str:
+    return re.sub(r"```(?:json)?", "", text, flags=re.IGNORECASE).strip()
+
+
 def extract_analytics_from_query_response(raw_text: str, timestamp: float, session_id: str) -> Dict:
-    """Parse query_server response for structured analytics."""
+    """Parse query_server response for structured analytics.
+
+    Expected primary format (per the analysis prompt):
+        [{"event": "...", "alert": "<type>|null", "summary": "..."}]
+
+    Also supports a legacy/alternate object format:
+        {"objects": [...], "events": [...], "alerts": [...], "counts": {...}, "summary": "..."}
+    """
     analytics = {
         "timestamp": timestamp,
         "session_id": session_id,
@@ -209,10 +243,57 @@ def extract_analytics_from_query_response(raw_text: str, timestamp: float, sessi
         "alerts": [],
         "counts": {},
         "summary": "",
+        "structured": False,
     }
 
-    # Try JSON extraction
-    json_match = re.search(r'\{[\s\S]*\}', raw_text)
+    cleaned = _strip_code_fences(raw_text)
+
+    if not cleaned:
+        analytics["summary"] = (
+            "No response received from the video analysis model for this window "
+            "(query_server returned empty — check connectivity to GRADIO_BASE)."
+        )
+        return analytics
+
+    # ── Primary format: JSON array of {event, alert, summary} ──
+    arr_match = re.search(r'\[[\s\S]*\]', cleaned)
+    if arr_match:
+        try:
+            items = json.loads(arr_match.group(0))
+            if isinstance(items, list):
+                if items and isinstance(items[0], dict) and (
+                    "event" in items[0] or "alert" in items[0] or "summary" in items[0]
+                ):
+                    summaries = []
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        event = item.get("event")
+                        alert = item.get("alert")
+                        summary = item.get("summary", "")
+                        if event:
+                            analytics["events"].append(event)
+                        if alert and str(alert).lower() not in ("null", "none", ""):
+                            analytics["alerts"].append({
+                                "type": str(alert).lower(),
+                                "event": event,
+                                "summary": summary,
+                            })
+                        if summary:
+                            summaries.append(summary)
+                    analytics["summary"] = " ".join(summaries)[:300]
+                    analytics["structured"] = True
+                    return analytics
+                else:
+                    # Plain array of detections/objects (legacy)
+                    analytics["objects"] = items
+                    analytics["structured"] = True
+                    return analytics
+        except Exception:
+            pass
+
+    # ── Legacy object format ──
+    json_match = re.search(r'\{[\s\S]*\}', cleaned)
     if json_match:
         try:
             data = json.loads(json_match.group(0))
@@ -221,23 +302,13 @@ def extract_analytics_from_query_response(raw_text: str, timestamp: float, sessi
             analytics["alerts"] = data.get("alerts", data.get("incidents", []))
             analytics["counts"] = data.get("counts", data.get("object_counts", {}))
             analytics["summary"] = data.get("summary", data.get("description", ""))
+            analytics["structured"] = True
             return analytics
         except Exception:
             pass
 
-    # Try JSON array
-    arr_match = re.search(r'\[[\s\S]*\]', raw_text)
-    if arr_match:
-        try:
-            items = json.loads(arr_match.group(0))
-            if isinstance(items, list):
-                analytics["objects"] = items
-            return analytics
-        except Exception:
-            pass
-
-    # Heuristic extraction from structured text
-    lines = raw_text.strip().split("\n")
+    # ── Heuristic extraction from unstructured text ──
+    lines = cleaned.strip().split("\n")
     for line in lines:
         line = line.strip()
         if not line:
@@ -247,9 +318,9 @@ def extract_analytics_from_query_response(raw_text: str, timestamp: float, sessi
         if count_match:
             analytics["counts"][count_match.group(1).strip()] = int(count_match.group(2))
         # Alert keywords
-        for kw in ["alert", "warning", "danger", "incident", "intrusion", "fire", "weapon", "fall", "fight"]:
+        for kw in ALL_ALERT_KEYWORDS:
             if kw in line.lower():
-                analytics["alerts"].append(line)
+                analytics["alerts"].append({"type": kw, "event": None, "summary": line[:200]})
                 break
         # Summary line
         if "summary" in line.lower() or len(line) > 60:
@@ -259,34 +330,47 @@ def extract_analytics_from_query_response(raw_text: str, timestamp: float, sessi
 
 
 def is_incident(analytics: Dict) -> Optional[Dict]:
-    """Decide if this analytics snapshot constitutes an incident."""
-    alert_keywords = ["alert", "warning", "danger", "incident", "intrusion",
-                      "fire", "weapon", "fall", "fight", "unauthorized", "emergency"]
-    if analytics.get("alerts"):
-        severity = "high" if any(kw in str(analytics["alerts"]).lower()
-                                  for kw in ["fire", "weapon", "fight", "emergency"]) else "medium"
-        return {
-            "type": "alert",
-            "severity": severity,
-            "detail": analytics["alerts"][0] if analytics["alerts"] else "Unknown alert",
-        }
+    """Decide if this analytics snapshot constitutes an incident, and at what severity."""
+    alerts = analytics.get("alerts", [])
+    if alerts:
+        first = alerts[0]
+        if isinstance(first, dict):
+            alert_type = str(first.get("type", "alert")).lower()
+            detail = first.get("summary") or first.get("event") or alert_type
+        else:
+            alert_type = str(first).lower()
+            detail = str(first)
+        severity = ALERT_SEVERITY.get(alert_type, "medium")
+        return {"type": alert_type, "severity": severity, "detail": detail}
+
+    if analytics.get("structured"):
+        # Already parsed cleanly with no alerts present — don't fall back to
+        # scanning the raw JSON text, which would false-positive on keys
+        # like "alert": null.
+        return None
+
     raw = analytics.get("raw", "").lower()
-    for kw in alert_keywords:
+    for kw in ALL_ALERT_KEYWORDS:
         if kw in raw:
-            return {"type": kw, "severity": "medium", "detail": f"Detected: {kw}"}
+            severity = ALERT_SEVERITY.get(kw, "medium")
+            return {"type": kw, "severity": severity, "detail": f"Detected: {kw}"}
     return None
 
 
 # ─── GRADIO API CLIENTS ────────────────────────────────────────────────────────
 
 from gradio_client import Client, handle_file
+import traceback
 
 _gradio_client = None
 def get_gradio_client():
     global _gradio_client
     if _gradio_client is None:
-        _gradio_client = Client(GRADIO_BASE)
+        # Generous timeout — video-language queries can take a while, and the
+        # default httpx timeout (a few seconds) causes silent empty results.
+        _gradio_client = Client(GRADIO_BASE, httpx_kwargs={"timeout": 180})
     return _gradio_client
+
 
 async def call_locate_anything(image_b64: str, category: str) -> Dict:
     """Call the locate_anything Gradio endpoint."""
@@ -295,7 +379,7 @@ async def call_locate_anything(image_b64: str, category: str) -> Dict:
             with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
                 tmp.write(base64.b64decode(image_b64))
                 tmp_path = tmp.name
-            
+
             client = get_gradio_client()
             result = client.predict(
                 image_path=handle_file(tmp_path),
@@ -307,31 +391,49 @@ async def call_locate_anything(image_b64: str, category: str) -> Dict:
             raw_out = str(result[1]) if isinstance(result, (list, tuple)) and len(result) > 1 else str(result)
             return {"raw": raw_out, "result": result}
         except Exception as e:
+            print(f"[call_locate_anything] ERROR: {e}")
+            traceback.print_exc()
             return {"error": str(e), "raw": ""}
-            
+
     return await asyncio.to_thread(_sync_call)
 
 
-async def call_query_server(video_b64: str, prompt: str) -> Dict:
-    """Call the query_server Gradio endpoint."""
+async def call_query_server(video_b64: str, prompt: str, retries: int = 1) -> Dict:
+    """Call the query_server Gradio endpoint, with a retry on failure/empty response."""
     def _sync_call():
+        tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tmp:
                 tmp.write(base64.b64decode(video_b64))
                 tmp_path = tmp.name
-            
+
             client = get_gradio_client()
             result = client.predict(
-                video_path=handle_file(tmp_path),
+                video_path={"video": handle_file(tmp_path), "subtitles": None},
                 text_prompt=prompt,
                 api_name="/query_server"
             )
-            os.unlink(tmp_path)
-            return {"raw": str(result), "result": result}
+            raw = str(result) if result is not None else ""
+            return {"raw": raw, "result": result}
         except Exception as e:
+            print(f"[call_query_server] ERROR: {e}")
+            traceback.print_exc()
             return {"error": str(e), "raw": ""}
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
 
-    return await asyncio.to_thread(_sync_call)
+    last = await asyncio.to_thread(_sync_call)
+    attempt = 0
+    while (not last.get("raw")) and attempt < retries:
+        print(f"[call_query_server] empty/failed response (attempt {attempt + 1}), retrying...")
+        last = await asyncio.to_thread(_sync_call)
+        attempt += 1
+
+    if not last.get("raw"):
+        print(f"[call_query_server] giving up after {attempt + 1} attempt(s). "
+              f"Last error: {last.get('error')}")
+    return last
 
 
 # ─── BACKGROUND PROCESSING ────────────────────────────────────────────────────
@@ -358,16 +460,64 @@ def extract_frames(video_path: str, start_sec: float, duration: float = 10.0, n_
 
 
 def clip_video_segment(video_path: str, start_sec: float, duration: float = 10.0) -> str:
-    """Cut a video clip around an incident timestamp."""
+    """
+    Cut a video clip starting at start_sec for `duration` seconds, re-encoded as
+    browser-compatible H.264 (yuv420p) + AAC inside an MP4 container with the
+    moov atom moved to the front (`+faststart`) so it streams/plays correctly
+    in <video> tags.
+
+    Falls back to OpenCV's VideoWriter if ffmpeg is unavailable or fails, trying
+    progressively more compatible codecs.
+    """
     clip_id = str(uuid.uuid4())[:8]
     out_path = str(CLIPS_DIR / f"incident_{clip_id}.mp4")
+    start_sec = max(0.0, start_sec)
+
+    if FFMPEG_AVAILABLE:
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{start_sec:.3f}",
+            "-i", video_path,
+            "-t", f"{duration:.3f}",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-ar", "44100",
+            "-movflags", "+faststart",
+            out_path,
+        ]
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=120)
+            if result.returncode == 0 and Path(out_path).exists() and Path(out_path).stat().st_size > 0:
+                return out_path
+            print(f"[clip_video_segment] ffmpeg returned {result.returncode}: "
+                  f"{result.stderr.decode(errors='ignore')[-500:]}")
+        except Exception as e:
+            print(f"[clip_video_segment] ffmpeg failed: {e}")
+
+    # ── Fallback: OpenCV writer ──────────────────────────────
+    return _clip_video_segment_cv2(video_path, start_sec, duration, out_path)
+
+
+def _clip_video_segment_cv2(video_path: str, start_sec: float, duration: float, out_path: str) -> str:
+    """OpenCV fallback. Tries H.264-ish fourccs first, falls back to mp4v."""
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    out = cv2.VideoWriter(out_path, fourcc, fps, (w, h))
+    out = None
+    for fourcc_str in ("avc1", "H264", "mp4v"):
+        candidate = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*fourcc_str), fps, (w, h))
+        if candidate.isOpened():
+            out = candidate
+            break
+        candidate.release()
+
+    if out is None:
+        out = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
 
     start_frame = int(start_sec * fps)
     end_frame = int((start_sec + duration) * fps)
@@ -411,6 +561,7 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
             target_frame = window_frames[-1]
 
         loc_resp = None
+        person_count = 0
         if target_frame is not None:
             ret, buf = cv2.imencode(".jpg", target_frame)
             if ret:
@@ -418,25 +569,24 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
                 loc_resp = await call_locate_anything(img_b64, category)
                 raw_loc = loc_resp.get("raw", "")
                 detections = parse_mixed_results(raw_loc, category)
-                
+
                 person_count = sum(1 for d in detections if "person" in d.get("label", "").lower())
-                
-                if detections:
-                    annotated = draw_on_frame(target_frame, detections)
-                    ret2, buf2 = cv2.imencode(".jpg", annotated)
-                    ann_b64 = base64.b64encode(buf2.tobytes()).decode() if ret2 else ""
-                    locate_results.append({
-                        "frame_idx": 39 if len(window_frames) == 40 else len(window_frames) - 1,
-                        "detections": detections,
-                        "annotated_frame": ann_b64,
-                        "raw": raw_loc,
-                        "person_count": person_count,
-                    })
-                    # Update object frequency
-                    for d in detections:
-                        lbl = d.get("label", "object")
-                        analytics_store["object_frequency"][lbl] = \
-                            analytics_store["object_frequency"].get(lbl, 0) + 1
+
+                annotated = draw_on_frame(target_frame, detections) if detections else target_frame
+                ret2, buf2 = cv2.imencode(".jpg", annotated)
+                ann_b64 = base64.b64encode(buf2.tobytes()).decode() if ret2 else ""
+                locate_results.append({
+                    "frame_idx": 39 if len(window_frames) == 40 else len(window_frames) - 1,
+                    "detections": detections,
+                    "annotated_frame": ann_b64,
+                    "raw": raw_loc,
+                    "person_count": person_count,
+                })
+                # Update object frequency
+                for d in detections:
+                    lbl = d.get("label", "object")
+                    analytics_store["object_frequency"][lbl] = \
+                        analytics_store["object_frequency"].get(lbl, 0) + 1
 
         # --- query_server on the 10s clip ---
         clip_path = clip_video_segment(video_path, current_sec, window)
@@ -446,6 +596,8 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
         q_resp = await call_query_server(clip_b64, prompt)
         raw_query = q_resp.get("raw", "")
         analytics = extract_analytics_from_query_response(raw_query, current_sec, session_id)
+        if q_resp.get("error"):
+            analytics["query_error"] = q_resp["error"]
 
         # --- DEBUG OUTPUT ---
         debug_path = f"/tmp/debug_{session_id}_{int(current_sec)}.json"
@@ -457,7 +609,9 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
             }, f, indent=2)
 
         if locate_results:
-            analytics.setdefault("counts", {})["person"] = locate_results[0].get("person_count", 0)
+            analytics.setdefault("counts", {})["person"] = locate_results[0].get("person_count", person_count)
+        else:
+            analytics.setdefault("counts", {})["person"] = person_count
 
         # Update global analytics
         analytics_store["total_frames_processed"] += len(window_frames)
@@ -468,8 +622,11 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
         for k, v in analytics.get("counts", {}).items():
             analytics_store["object_frequency"][k] = \
                 analytics_store["object_frequency"].get(k, 0) + (v if isinstance(v, int) else 0)
-        for alert_type in analytics.get("alerts", []):
-            key = str(alert_type)[:50]
+        for alert in analytics.get("alerts", []):
+            if isinstance(alert, dict):
+                key = str(alert.get("type", "alert"))[:50]
+            else:
+                key = str(alert)[:50]
             analytics_store["alert_types"][key] = analytics_store["alert_types"].get(key, 0) + 1
 
         analytics_store["processing_log"].append({
@@ -514,12 +671,26 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
 
 # ─── ROUTES ───────────────────────────────────────────────────────────────────
 
+# Default prompt sent to query_server for each 10s window. Matches the format
+# parsed by extract_analytics_from_query_response()/is_incident().
+DEFAULT_ANALYSIS_PROMPT = (
+    "Analyze this video clip and identify all distinct events. "
+    "Return ONLY a valid JSON array (no extra text, no markdown fences) where each item has: "
+    '"event" (short description of what is happening), '
+    '"alert" (one of: alert, warning, danger, incident, intrusion, fire, weapon, fall, fight — '
+    "or null if the event is not alert-worthy), "
+    '"summary" (1-2 sentence explanation of the event). '
+    "If nothing notable happens, return a single item describing the general activity with "
+    '"alert": null.'
+)
+
+
 @app.post("/api/session/start")
 async def start_session(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    prompt: str = "Describe what you see. Report any incidents, people, objects, and events in JSON format.",
-    category: str = "person</c>vehicle</c>object",
+    prompt: str = DEFAULT_ANALYSIS_PROMPT,
+    category: str = "person",
 ):
     session_id = str(uuid.uuid4())
     video_path = str(UPLOAD_DIR / f"{session_id}_{file.filename}")
@@ -597,12 +768,50 @@ async def get_incident(incident_id: str):
 
 
 @app.get("/api/incidents/{incident_id}/clip")
-async def get_incident_clip(incident_id: str):
+async def get_incident_clip(incident_id: str, request: Request):
     for inc in incidents:
         if inc["id"] == incident_id:
             clip_path = inc.get("clip_path")
-            if clip_path and Path(clip_path).exists():
+            if not clip_path or not Path(clip_path).exists():
+                raise HTTPException(404, "Clip not found")
+
+            file_size = Path(clip_path).stat().st_size
+            range_header = request.headers.get("range")
+
+            if range_header is None:
                 return FileResponse(clip_path, media_type="video/mp4")
+
+            # Parse "bytes=start-end"
+            try:
+                range_val = range_header.strip().split("=")[1]
+                start_str, end_str = range_val.split("-")
+                start = int(start_str) if start_str else 0
+                end = int(end_str) if end_str else file_size - 1
+            except Exception:
+                start, end = 0, file_size - 1
+
+            end = min(end, file_size - 1)
+            chunk_size = (end - start) + 1
+
+            def iter_file(path, start, chunk_size):
+                with open(path, "rb") as f:
+                    f.seek(start)
+                    remaining = chunk_size
+                    block = 1024 * 1024
+                    while remaining > 0:
+                        data = f.read(min(block, remaining))
+                        if not data:
+                            break
+                        remaining -= len(data)
+                        yield data
+
+            headers = {
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(chunk_size),
+                "Content-Type": "video/mp4",
+            }
+            return StreamingResponse(iter_file(clip_path, start, chunk_size), status_code=206, headers=headers)
     raise HTTPException(404, "Clip not found")
 
 

@@ -61,13 +61,20 @@
       ]);
 
       // KPIs
-      document.getElementById('kpi-frames').textContent    = analytics.total_frames_processed.toLocaleString();
-      document.getElementById('kpi-incidents').textContent = analytics.total_incidents;
+      const elFrames = document.getElementById('kpi-frames');
+      if (elFrames) elFrames.textContent = analytics.total_frames_processed.toLocaleString();
+
+      const elIncidents = document.getElementById('kpi-incidents');
+      if (elIncidents) elIncidents.textContent = analytics.total_incidents;
+
       const active = sessions.filter(s => s.status === 'processing').length;
-      document.getElementById('kpi-sessions').textContent  = active;
+      const elSessions = document.getElementById('kpi-sessions');
+      if (elSessions) elSessions.textContent = active;
+
       const topObj = Object.entries(analytics.object_frequency || {})
         .sort((a, b) => b[1] - a[1])[0];
-      document.getElementById('kpi-top-object').textContent = topObj ? topObj[0] : '—';
+      const elTopObject = document.getElementById('kpi-top-object');
+      if (elTopObject) elTopObject.textContent = topObj ? topObj[0] : '—';
 
       // Timeline chart
       const tl = analytics.detections_over_time || [];
@@ -86,15 +93,21 @@
       // Alert feed
       renderAlertFeed(incidents.slice(0, 12));
 
-      // Live preview
+      // Live preview & Person Count
       const processing = sessions.filter(s => s.status === 'processing');
+      let livePersons = '—';
       if (processing.length) {
         const sess = processing[0];
         try {
           const status = await api.get(`/api/session/${sess.id}/status`);
           renderLivePreview(status.last_window);
+          if (status.last_window?.analytics?.counts) {
+            livePersons = status.last_window.analytics.counts.person || 0;
+          }
         } catch {}
       }
+      document.getElementById('kpi-live-persons').textContent = livePersons;
+      document.getElementById('kpi-date').textContent = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
     } catch (err) {
       console.error('Dashboard load error:', err);
     }
@@ -111,7 +124,7 @@
       <div class="alert-item alert-item--${inc.severity || 'low'}">
         <span class="alert-item__icon">${icons[inc.severity] || '📡'}</span>
         <div class="alert-item__body">
-          <p class="alert-item__title">${escHtml(inc.type || 'Detection')} — ${escHtml(inc.detail?.slice(0,80) || '')}</p>
+          <p class="alert-item__title">${escHtml(inc.type || 'Detection')} — ${escHtml(inc.detail || '')}</p>
           <p class="alert-item__meta">${inc.timestamp_label || '00:00'} · Session ${inc.session_id?.slice(0,8)}</p>
         </div>
         ${severityBadge(inc.severity)}

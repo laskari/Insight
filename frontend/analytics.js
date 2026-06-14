@@ -189,7 +189,7 @@
             <span class="incident-card__type">${escHtml(inc.type || 'detection')}</span>
             ${severityBadge(inc.severity)}
           </div>
-          <p class="incident-card__detail">${escHtml(inc.detail?.slice(0,90) || '—')}</p>
+          <p class="incident-card__detail">${escHtml(inc.detail || '—')}</p>
           <div class="incident-card__row">
             <span class="incident-card__time">@ ${inc.timestamp_label || '00:00'}</span>
             <span style="font-size:.72rem;color:var(--text-dim)">${formatDate(inc.created_at)}</span>
@@ -209,7 +209,7 @@
       document.getElementById('modal-session').textContent = inc.session_id?.slice(0,8);
       document.getElementById('modal-sev').innerHTML       = severityBadge(inc.severity);
       document.getElementById('modal-summary').textContent = inc.analytics?.summary || 'No summary available.';
-      document.getElementById('modal-raw').textContent     = JSON.stringify(inc.analytics || {}, null, 2).slice(0, 800);
+      document.getElementById('modal-raw').textContent     = JSON.stringify(inc.analytics || {}, null, 2);
 
       const vid = document.getElementById('modal-video');
       vid.src = api.clipUrl(inc.id);
