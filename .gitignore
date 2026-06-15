@@ -1,3 +1,6 @@
 __pycache__/
 debug_outputs/
 *.pyc
+.env
+tmp/
+.vscode/

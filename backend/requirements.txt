@@ -5,3 +5,4 @@ httpx
 opencv-python-headless
 Pillow
 numpy
+python-dotenv

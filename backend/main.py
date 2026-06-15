@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime
-
+from dotenv import load_dotenv
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
+load_dotenv()
 
 app = FastAPI(title="Surveillance Analytics API")
 
@@ -46,9 +47,10 @@ analytics_store: Dict[str, Any] = {
     "processing_log": [],
 }
 
-GRADIO_BASE = "https://c3a523fa0cd869757f.gradio.live/"
-UPLOAD_DIR = Path("/tmp/surveillance_uploads")
-CLIPS_DIR = Path("/tmp/surveillance_clips")
+GRADIO_BASE = os.getenv("GRADIO_LINK")
+os.makedirs("./tmp",exist_ok=True)
+UPLOAD_DIR = Path("./tmp/surveillance_uploads")
+CLIPS_DIR = Path("./tmp/surveillance_clips")
 UPLOAD_DIR.mkdir(exist_ok=True)
 CLIPS_DIR.mkdir(exist_ok=True)
 
@@ -600,7 +602,7 @@ async def process_video_session(session_id: str, video_path: str, prompt: str, c
             analytics["query_error"] = q_resp["error"]
 
         # --- DEBUG OUTPUT ---
-        debug_path = f"/tmp/debug_{session_id}_{int(current_sec)}.json"
+        debug_path = f"./tmp/debug_{session_id}_{int(current_sec)}.json"
         with open(debug_path, "w") as f:
             json.dump({
                 "time_sec": current_sec,
